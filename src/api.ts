@@ -1,5 +1,9 @@
 import { normalizeContent } from './gate.ts';
+import { renderContext, type CoreFactRow, type RecentFactRow } from './toon.ts';
 import type { Env } from './types.ts';
+
+const VALID_STATUSES = new Set(['active', 'pending', 'revoked', 'expired']);
+const VALID_EXPORT_MODELS = new Set(['claude', 'chatgpt', 'gemini', 'all']);
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, { status });
@@ -213,6 +217,102 @@ export async function handleApi(
         owner_decisions: ownerDecisions7d,
       },
     });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/facts') {
+    const params = new URL(req.url).searchParams;
+    const packId = params.get('pack_id');
+    const status = params.get('status') ?? 'active';
+
+    if (!VALID_STATUSES.has(status)) {
+      return json({ error: 'invalid_status' }, 400);
+    }
+
+    if (packId !== null && packId !== '') {
+      const pack = await env.DB.prepare('SELECT id FROM context_packs WHERE id = ?')
+        .bind(packId)
+        .first<{ id: string }>();
+      if (!pack) {
+        return json({ error: 'unknown_pack' }, 400);
+      }
+    }
+
+    const conditions = ['status = ?'];
+    const bindings: unknown[] = [status];
+
+    if (status === 'active') {
+      conditions.push('(expires_at IS NULL OR expires_at > ?)');
+      bindings.push(nowMs);
+    }
+    if (packId !== null && packId !== '') {
+      conditions.push('pack_id = ?');
+      bindings.push(packId);
+    }
+
+    const res = await env.DB.prepare(
+      `SELECT id, pack_id, status, content, source_type, source_model, confidence, expires_at, created_at, activated_at
+       FROM facts
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY activated_at DESC, id DESC
+       LIMIT 100`
+    )
+      .bind(...bindings)
+      .all();
+
+    return json({ facts: res.results });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/export') {
+    const model = new URL(req.url).searchParams.get('model') ?? 'all';
+    if (!VALID_EXPORT_MODELS.has(model)) {
+      return json({ error: 'invalid_model' }, 400);
+    }
+
+    let packs: string[] = [];
+    if (model === 'all') {
+      const allPacks = await env.DB.prepare('SELECT id FROM context_packs ORDER BY id ASC').all<{ id: string }>();
+      packs = allPacks.results.map((r) => r.id);
+    } else {
+      const conn = await env.DB.prepare('SELECT allowed_packs FROM model_connections WHERE model_id = ?')
+        .bind(model)
+        .first<{ allowed_packs: string }>();
+      if (conn) {
+        const parsed = JSON.parse(conn.allowed_packs);
+        packs = Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      }
+    }
+
+    let coreRows: CoreFactRow[] = [];
+    if (packs.includes('core')) {
+      const res = await env.DB.prepare(
+        "SELECT id, content FROM facts WHERE pack_id = 'core' AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) ORDER BY id ASC LIMIT 30"
+      )
+        .bind(nowMs)
+        .all<CoreFactRow>();
+      coreRows = res.results;
+    }
+
+    const nonCore = packs.filter((p) => p !== 'core');
+    let factRows: RecentFactRow[] = [];
+    if (nonCore.length > 0) {
+      const placeholders = nonCore.map(() => '?').join(', ');
+      const res = await env.DB.prepare(
+        `SELECT id, pack_id, 0 AS is_new, content
+         FROM facts
+         WHERE pack_id IN (${placeholders}) AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY activated_at DESC, id DESC
+         LIMIT 100`
+      )
+        .bind(...nonCore, nowMs)
+        .all<RecentFactRow>();
+      factRows = res.results;
+    }
+
+    const text = renderContext(coreRows, factRows);
+    const factCount = coreRows.length + factRows.length;
+    const estTokens = Math.ceil(text.length / 4);
+
+    return json({ model, packs, fact_count: factCount, est_tokens: estTokens, text });
   }
 
   return json({ error: 'not_found' }, 404);

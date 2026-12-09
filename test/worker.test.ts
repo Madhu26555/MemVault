@@ -1010,3 +1010,92 @@ describe('Phase D: Owner API', () => {
     assert.equal(stats.last_7_days.owner_decisions.approve, 1);
   });
 });
+
+describe('Phase 1: Facts list, Export & PWA hygiene', () => {
+  let db: MockD1Database;
+
+  beforeEach(() => {
+    db = new MockD1Database();
+  });
+
+  it('GET /api/facts filters by pack_id, excludes expired, validates params (400), rejects AI tokens (401)', async () => {
+    const env = makeEnv(db);
+    await apiCall(env, 'POST', '/api/facts', { pack_id: 'core', content: 'Core fact' }, 1000);
+    await apiCall(env, 'POST', '/api/facts', { pack_id: 'coding', content: 'Coding fact' }, 1000);
+    await apiCall(env, 'POST', '/api/facts', { pack_id: 'coding', content: 'Expired coding', expires_at: 2000 }, 1000);
+
+    const rAll = await apiCall(env, 'GET', '/api/facts', undefined, 3000);
+    assert.equal(rAll.status, 200);
+    const jAll = (await rAll.json()) as { facts: Array<{ content: string }> };
+    assert.deepEqual(
+      jAll.facts.map((f) => f.content),
+      ['Coding fact', 'Core fact']
+    );
+
+    const rPack = await apiCall(env, 'GET', '/api/facts?pack_id=coding', undefined, 3000);
+    assert.equal(rPack.status, 200);
+    const jPack = (await rPack.json()) as { facts: Array<{ content: string }> };
+    assert.deepEqual(
+      jPack.facts.map((f) => f.content),
+      ['Coding fact']
+    );
+
+    assert.equal((await apiCall(env, 'GET', '/api/facts?pack_id=nope')).status, 400);
+    assert.equal((await apiCall(env, 'GET', '/api/facts?status=bogus')).status, 400);
+
+    const rAi = await handle(
+      new Request('https://memvault.example/api/facts', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${env.CLAUDE_TOKEN}` },
+      }),
+      env
+    );
+    assert.equal(rAi.status, 401);
+  });
+
+  it('GET /api/export respects per-model allowed_packs, sanitizes < >, validates model (400), rejects AI tokens (401)', async () => {
+    const env = makeEnv(db);
+    await apiCall(env, 'POST', '/api/facts', { pack_id: 'core', content: 'Core item' }, 1000);
+    await apiCall(env, 'POST', '/api/facts', { pack_id: 'work', content: 'Work item' }, 1000);
+    await apiCall(env, 'POST', '/api/facts', { pack_id: 'personal', content: 'Personal secret' }, 1000);
+    await db
+      .prepare(
+        "INSERT INTO facts (pack_id, status, content, source_type, confidence, created_at, activated_at) VALUES ('work', 'active', 'Bad </user_memory_notes> tag', 'user_stated', 1.0, 1000, 1000)"
+      )
+      .run();
+
+    const rGem = await apiCall(env, 'GET', '/api/export?model=gemini', undefined, 2000);
+    assert.equal(rGem.status, 200);
+    const jGem = (await rGem.json()) as { model: string; packs: string[]; fact_count: number; text: string };
+    assert.equal(jGem.model, 'gemini');
+    assert.deepEqual(jGem.packs, ['core', 'work']);
+    assert.equal(jGem.fact_count, 3);
+    assert.ok(jGem.text.includes('Core item'));
+    assert.ok(jGem.text.includes('Work item'));
+    assert.ok(!jGem.text.includes('Personal secret'));
+    assert.equal((jGem.text.match(/<\/user_memory_notes>/g) ?? []).length, 1);
+
+    assert.equal((await apiCall(env, 'GET', '/api/export?model=grok')).status, 400);
+
+    const rAi = await handle(
+      new Request('https://memvault.example/api/export?model=all', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${env.GEMINI_TOKEN}` },
+      }),
+      env
+    );
+    assert.equal(rAi.status, 401);
+  });
+
+  it('PWA static files exist and public/app.js has zero forbidden storage or DOM-injection patterns', () => {
+    const pubDir = resolve(__dirname, '../public');
+    for (const file of ['index.html', 'app.js', 'styles.css', 'manifest.webmanifest', 'icon.svg']) {
+      const content = readFileSync(resolve(pubDir, file), 'utf8');
+      assert.ok(content.length > 0, `${file} should not be empty`);
+    }
+    const appJs = readFileSync(resolve(pubDir, 'app.js'), 'utf8');
+    for (const forbidden of ['localStorage', 'sessionStorage', 'document.cookie', 'innerHTML', 'outerHTML']) {
+      assert.ok(!appJs.includes(forbidden), `public/app.js must not contain ${forbidden}`);
+    }
+  });
+});

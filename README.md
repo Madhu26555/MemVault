@@ -69,6 +69,14 @@ This interactive setup script:
 - **Claude Free**: Confirmed to support 1 custom remote MCP connector with static header credentials ([Anthropic Custom Connectors](https://support.claude.com/en/articles/11175166-custom-connectors)).
 - **ChatGPT & Gemini**: Verify custom remote MCP and static header support on your own account/tier before adding `CHATGPT_TOKEN` or `GEMINI_TOKEN`.
 
+## Web App & Mobile PWA
+
+Open `https://<your-worker>.workers.dev` on phone or desktop and unlock with `OWNER_SECRET` (kept strictly in JS memory—never persisted to browser storage):
+- **Sync**: Copy your live Claude MCP URL or 1-tap export tailored TOON packs for Gemini, ChatGPT, or any AI.
+- **Inbox**: 1-tap **Approve** or **Reject** on AI-proposed memories.
+- **Vault & Audit**: Add/filter/revoke active facts and inspect the live 7-day ledger.
+- **Installable**: Use your browser's **Add to Home Screen** menu to install MemVault as a standalone app.
+
 ## Owner API Quick Reference
 
 ```bash
