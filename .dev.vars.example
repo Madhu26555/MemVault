@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local wrangler dev (never commit .dev.vars)
+# Generate distinct 32+ char secrets with: openssl rand -hex 32
+OWNER_SECRET=replace-with-owner-secret-min-16-chars
+CLAUDE_TOKEN=replace-with-claude-token-min-16-chars
+CHATGPT_TOKEN=replace-with-chatgpt-token-min-16-chars
+GEMINI_TOKEN=replace-with-gemini-token-min-16-chars
+ALLOWED_ORIGINS=
